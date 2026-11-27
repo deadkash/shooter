@@ -85,46 +85,55 @@ export function buildNav(world, bounds, killY = -8) {
     return best >= 0 ? best : any
   }
 
-  // A* с двоичной кучей. Вернёт [[x, y, z], ...] без стартовой точки или null.
+  // A* (взвешенный) с двоичной кучей. Вернёт [[x, y, z], ...] без стартовой точки или null.
   // blocked — необязательно: массив флагов точек, через которые не ходить.
   const g = new Float64Array(N), came = new Int32Array(N), seen = new Int32Array(N)
+  // Куча: в ней не больше записей, чем рёбер (по 8 на точку).
+  const HI = new Int32Array(N * 8 + 16), HV = new Float64Array(N * 8 + 16)
   let run = 0
   function path(from, to, blocked = null) {
     const s = nearest(from[0], from[1], from[2]), t = nearest(to[0], to[1], to[2])
     if (s < 0 || t < 0 || comp[s] !== comp[t]) return null
     run++
-    const heap = [], hv = []
+    // Куча — на переиспользуемых типизированных массивах, обмен без
+    // временных массивов, расстояния через sqrt (Math.hypot в V8 в разы медленнее):
+    // на «Заводе» поиск к подвалу шёл до 30 мс.
+    let n = 0
     const push = (i, f) => {
-      heap.push(i); hv.push(f)
-      let c = heap.length - 1
-      while (c > 0) { const p = (c - 1) >> 1; if (hv[p] <= hv[c]) break; [heap[p], heap[c]] = [heap[c], heap[p]]; [hv[p], hv[c]] = [hv[c], hv[p]]; c = p }
+      let c = n++
+      while (c > 0) { const p = (c - 1) >> 1; if (HV[p] <= f) break; HI[c] = HI[p]; HV[c] = HV[p]; c = p }
+      HI[c] = i; HV[c] = f
     }
     const pop = () => {
-      const top = heap[0], lastI = heap.pop(), lastV = hv.pop()
-      if (heap.length) {
-        heap[0] = lastI; hv[0] = lastV
-        let c = 0
-        for (;;) {
-          const l = c * 2 + 1, r = l + 1
-          let m = c
-          if (l < heap.length && hv[l] < hv[m]) m = l
-          if (r < heap.length && hv[r] < hv[m]) m = r
-          if (m === c) break
-          ;[heap[m], heap[c]] = [heap[c], heap[m]]; [hv[m], hv[c]] = [hv[c], hv[m]]; c = m
-        }
+      const top = HI[0], li = HI[--n], lv = HV[n]
+      let c = 0
+      for (;;) {
+        const l = c * 2 + 1, r = l + 1
+        let m = -1, mv = lv
+        if (l < n && HV[l] < mv) { m = l; mv = HV[l] }
+        if (r < n && HV[r] < mv) { m = r }
+        if (m < 0) break
+        HI[c] = HI[m]; HV[c] = HV[m]; c = m
       }
+      HI[c] = li; HV[c] = lv
       return top
     }
-    const h = i => Math.hypot(X[i] - X[t], Y[i] - Y[t], Z[i] - Z[t])
+    const tx = X[t], ty = Y[t], tz = Z[t]
+    // Эвристика с запасом 1.3: путь чуть длиннее кратчайшего (на проценты),
+    // зато точек перебирается в разы меньше — поиск быстрее.
+    const h = i => { const dx = X[i] - tx, dy = Y[i] - ty, dz = Z[i] - tz; return Math.sqrt(dx * dx + dy * dy + dz * dz) * 1.3 }
     seen[s] = run; g[s] = 0; came[s] = -1
     push(s, h(s))
     let found = false
-    while (heap.length) {
+    while (n > 0) {
       const i = pop()
       if (i === t) { found = true; break }
-      for (const j of adj[i]) {
+      const xi = X[i], yi = Y[i], zi = Z[i], gi = g[i], A = adj[i]
+      for (let k = 0; k < A.length; k++) {
+        const j = A[k]
         if (blocked && blocked[j]) continue
-        const ng = g[i] + Math.hypot(X[j] - X[i], (Y[j] - Y[i]) * 1.5, Z[j] - Z[i])
+        const dx = X[j] - xi, dy = (Y[j] - yi) * 1.5, dz = Z[j] - zi
+        const ng = gi + Math.sqrt(dx * dx + dy * dy + dz * dz)
         if (seen[j] === run && ng >= g[j]) continue
         seen[j] = run; g[j] = ng; came[j] = i
         push(j, ng + h(j))

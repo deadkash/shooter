@@ -4,7 +4,6 @@
 // ближайшим), открытые — небо и солнце с тенями, которые идут за игроком.
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { makeWorld } from './world.js'
 import { MATERIALS, material, barrelMaterial } from './textures.js'
 import { makeSky } from './sky.js'
 import { dressBoxes } from './dress.js'
@@ -63,9 +62,8 @@ function zFightGrow(boxes) {
   return grow
 }
 
-export function buildLevel(scene, data, env) {
-  const world = makeWorld(data.bounds)
-  for (const b of data.boxes) world.add(b)
+// world — твёрдый мир карты (battle.js строит его сам, без сцены).
+export function buildLevel(scene, data, env, world) {
   const group = new THREE.Group()
   scene.add(group)
   const outdoor = !!env.sky

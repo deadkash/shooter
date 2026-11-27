@@ -114,3 +114,10 @@ export function makeWorld(bounds) {
 
   return { boxes, add, near, collide, ground, headroom, raycast, sees }
 }
+
+// Мир карты из её данных (maps/builder.js → buildMap).
+export function buildWorld(data) {
+  const world = makeWorld(data.bounds)
+  for (const b of data.boxes) world.add(b)
+  return world
+}

@@ -1,19 +1,19 @@
-// Боты двух команд (модель и анимации с Mixamo). Ищут ближайшего видимого
-// противника — игрока или чужого бота. Бой: разворот, реакция, очереди, шаги
-// вбок. Потерял из виду — идёт туда, где видел. Никого — бродит по карте,
-// чаще в сторону чужой базы. Ходят по навигации (nav.js) по любым этажам.
-// Укрытие честное: стреляет, только если видит голову или грудь цели.
+// Боты двух команд — расчёт без графики (работает и на сервере). Ищут
+// ближайшего видимого противника — человека или чужого бота. Бой: разворот,
+// реакция, очереди, шаги вбок. Потерял из виду — идёт туда, где видел. Никого —
+// бродит по карте, чаще в сторону чужой базы. Ходят по навигации (nav.js) по
+// любым этажам. Укрытие честное: стреляет, только если видит голову или грудь.
+// Модели и анимации — botview.js: он смотрит на состояние бота и на события
+// hooks.on(ev, bot, data): 'spawn', 'shot', 'hurt', 'die'.
 import * as THREE from 'three'
-import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
-import { sfxEnemyShot } from '../audio.js'
 
 const RADIUS = 0.35, HEAD_R = 0.15, STEP = 0.45, GRAVITY = 20
-const SPEED = { strafe: 2, walk: 1.6, run: 3.6 }
+export const SPEED = { strafe: 2, walk: 1.6, run: 3.6 }
 const ACCEL = 7, LOOK = 1.2      // разгон (1/с) и на сколько метров вперёд по пути смотрит бот
-const BONE = n => 'mixamorig' + n
 export const BOT_NAMES = ['Волк', 'Сокол', 'Гром', 'Кедр', 'Лис', 'Беркут', 'Ястреб', 'Шторм', 'Рысь', 'Тайга', 'Барс', 'Филин', 'Клык', 'Дрозд', 'Вихрь']
 
 // Оружие ботов: урон за попадание по дальности, очередь, пауза, точность.
+// model и grip — для вида (botview.js).
 export const BOT_GUNS = {
   pistol: { name: 'Пистолет', model: 'pistol', grip: [0, -0.06, 0.05], burst: [1, 2], gap: 0.3, pause: [0.35, 0.7], dmg: d => 19, acc: 0.6 },
   revolver: { name: 'Револьвер', model: 'revolver', grip: [0, -0.06, 0.07], burst: [1, 1], gap: 0, pause: [0.55, 0.9], dmg: d => 38, acc: 0.6 },
@@ -24,99 +24,33 @@ export const BOT_GUNS = {
   bullpup: { name: 'Буллпап', model: 'bullpup', grip: [0, -0.06, 0.05], burst: [3, 4], gap: 0.11, pause: [0.8, 1.4], dmg: d => 11 + Math.floor(Math.random() * 4), acc: 0.68, fall: 0.008, range: [8, 24] },
   sniper: { name: 'Снайперка', model: 'sniper', grip: [0, -0.05, 0.22], burst: [1, 1], gap: 0, pause: [1.6, 2.4], dmg: d => 80, acc: 0.72, fall: 0.003, range: [14, 45] }
 }
-// Оттенок формы команды.
-const TINT = { a: new THREE.Color(0.72, 0.85, 1.15), b: new THREE.Color(1.15, 0.82, 0.68) }
-
-// Пистолет и револьвер — в одной руке, свои анимации (pIdle, pWalk…).
-const ONE_HAND = { pistol: true, revolver: true }
-const PISTOL_CLIP = { idle: 'pIdle', aim: 'pIdle', fire: 'pFire', walk: 'pWalk', run: 'pRun', strafeL: 'pStrafeL', strafeR: 'pStrafeR' }
-
-// Как держать ствол: в позе прицеливания он идёт от правой ладони к левой;
-// пистолет — продолжает предплечье (ствол по линии руки).
-function gunInHand(template, clips, grip, oneHand) {
-  const mixer = new THREE.AnimationMixer(template)
-  mixer.clipAction(oneHand ? clips.pIdle : clips.aim).play()
-  mixer.update(0)
-  template.updateMatrixWorld(true)
-  const at = n => template.getObjectByName(BONE(n)).getWorldPosition(new THREE.Vector3())
-  const palmR = at('RightHand').lerp(at('RightHandMiddle1'), 0.6)
-  const palmL = at('LeftHand').lerp(at('LeftHandMiddle1'), 0.6)
-  const fwd = oneHand ? at('RightHand').sub(at('RightForeArm')).normalize() : palmL.clone().sub(palmR).normalize()
-  const z = fwd.clone().negate()
-  const y = new THREE.Vector3(0, 1, 0).addScaledVector(fwd, -fwd.y).normalize()
-  const x = new THREE.Vector3().crossVectors(y, z)
-  const world = new THREE.Matrix4().makeBasis(x, y, z)
-  world.setPosition(palmR.clone().sub(new THREE.Vector3(...grip).applyMatrix4(world)))
-  const local = template.getObjectByName(BONE('RightHand')).matrixWorld.clone().invert().multiply(world)
-  mixer.stopAllAction(); mixer.uncacheRoot(template)
-  return local
-}
-
-// Синяя стрелка над своими — видна сквозь стены.
-function allyMarker() {
-  const c = document.createElement('canvas'); c.width = c.height = 64
-  const g = c.getContext('2d')
-  g.fillStyle = '#5fa8ff'; g.strokeStyle = '#0b1a33'; g.lineWidth = 4
-  g.beginPath(); g.moveTo(12, 18); g.lineTo(52, 18); g.lineTo(32, 46); g.closePath(); g.stroke(); g.fill()
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true }))
-  s.scale.setScalar(0.35); s.renderOrder = 10
-  return s
+// Пистолет и револьвер — в одной руке (свои анимации, голова и дуло иначе).
+export const ONE_HAND = { pistol: true, revolver: true }
+// Где голова и дуло у модели относительно ног, в системе бота (x — вправо,
+// z — вперёд по взгляду). Замерено по анимациям Mixamo (2026-11-27):
+// с пистолетом стоит прямо, с автоматом наклоняется к прикладу.
+const HEAD = { one: [-0.05, 1.52, 0.17], two: [-0.2, 1.48, 0.06] }
+const MUZZLE = { one: [-0.08, 1.47, 0.66], two: [-0.4, 1.39, 0.55] }
+// Точка в мире по смещению o в системе бота.
+function local(e, o, out) {
+  const s = Math.sin(e.yaw), c = Math.cos(e.yaw)
+  return out.set(e.pos.x + o[0] * c + o[2] * s, e.pos.y + o[1], e.pos.z - o[0] * s + o[2] * c)
 }
 
 const angDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }
 
-// hooks: { units() — все участники, nav, world, fx, killed(victim, attacker, head, weapon),
-//          hurtPlayer(dmg, from, attacker), playerTeam }
-export function makeBots(scene, assets, hooks, roster) {
-  const { enemy: template, clips } = assets
-  const holds = {}
-  const pistolAnims = !!clips.pIdle
-  for (const [k, g] of Object.entries(BOT_GUNS)) holds[k] = gunInHand(template, clips, g.grip, pistolAnims && ONE_HAND[k])
-  const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3()
-  const { world, nav, fx } = hooks
+// hooks: { world, nav, units() — все участники, now(), spawns(team), killY,
+//          dmgScale, heard(shooter, from), killed(victim, attacker, head), on(ev, bot, data) }
+export function makeBots(hooks, roster) {
+  const { world, nav } = hooks
+  const on = hooks.on || (() => {})
+  const tmp = new THREE.Vector3()
 
   const list = roster.map(({ name, team }, i) => {
-    const root = cloneSkinned(template)
-    const mats = []
-    root.traverse(o => {
-      if (!o.isMesh) return
-      o.frustumCulled = false
-      o.castShadow = true
-      o.material = o.material.clone()
-      o.material.roughness = 0.65
-      o.material.color.multiply(TINT[team])
-      o.material.userData.base = o.material.color.clone()
-      mats.push(o.material)
-    })
-    const hand = root.getObjectByName(BONE('RightHand'))
-    const guns = {}
-    for (const [k, g] of Object.entries(BOT_GUNS)) {
-      const asset = assets.guns[g.model]
-      const obj = asset.object.clone()
-      obj.matrixAutoUpdate = false
-      obj.matrix.copy(holds[k])
-      obj.traverse(o => { if (o.isMesh) o.castShadow = true })
-      const muzzle = new THREE.Object3D(); muzzle.position.copy(asset.muzzle); obj.add(muzzle)
-      obj.visible = false
-      hand.add(obj)
-      guns[k] = { obj, muzzle }
-    }
-    if (team === hooks.playerTeam) { const m = allyMarker(); m.position.set(0, 2.15, 0); root.add(m) }
-    root.visible = false
-    scene.add(root)
-
-    const mixer = new THREE.AnimationMixer(root)
-    const actions = {}
-    for (const [n, clip] of Object.entries(clips)) {
-      const a = mixer.clipAction(clip)
-      if (n.startsWith('death') || n === 'hit') { a.setLoop(THREE.LoopOnce); a.clampWhenFinished = true }
-      actions[n] = a
-    }
     const bot = {
-      id: 'bot' + i, name, team, isBot: true, root, mixer, actions, mats, guns, seed: i * 1.7,
-      pos: new THREE.Vector3(), head: new THREE.Vector3(), move: new THREE.Vector3(), vel: new THREE.Vector3(), want: new THREE.Vector3(), animSp: 0,
-      headBone: root.getObjectByName(BONE('Head')), topBone: root.getObjectByName(BONE('HeadTop_End')),
-      alive: false, hp: 100, armor: 0, money: 800, kills: 0, deaths: 0, gun: 'pistol', vy: 0,
+      id: 'bot' + i, name, team, isBot: true, seed: i * 1.7,
+      pos: new THREE.Vector3(), head: new THREE.Vector3(), move: new THREE.Vector3(), vel: new THREE.Vector3(), want: new THREE.Vector3(),
+      alive: false, hp: 100, armor: 0, money: 800, kills: 0, deaths: 0, gun: 'pistol', vy: 0, yaw: 0,
       get eyeY() { return this.head.y - 0.05 },
       get speed() { return this.move.length() },
       crouch: false,
@@ -124,20 +58,8 @@ export function makeBots(scene, assets, hooks, roster) {
     }
     return bot
   })
-
-  // name — общее имя (idle, walk…); с пистолетом играет свой клип.
-  const real = (e, name) => pistolAnims && ONE_HAND[e.gun] ? PISTOL_CLIP[name] || name : name
-  function play(e, name, fade = 0.25) {
-    if (e.clip === name) return e.actions[real(e, name)]
-    const next = e.actions[real(e, name)], prev = e.clip && e.actions[real(e, e.clip)]
-    // С пистолетом aim, fire и idle — один и тот же клип: не гасить его же
-    // (иначе вес уходит в ноль и на полсекунды видна Т-поза).
-    if (next === prev) { e.clip = name; return next }
-    next.reset().setEffectiveWeight(1).fadeIn(fade).play()
-    if (prev) prev.fadeOut(fade)
-    e.clip = name
-    return next
-  }
+  const hands = e => ONE_HAND[e.gun] ? 'one' : 'two'
+  const placeHead = e => local(e, HEAD[hands(e)], e.head)
 
   // Появиться на точке с купленным оружием.
   function spawn(e, p, gun) {
@@ -145,18 +67,11 @@ export function makeBots(scene, assets, hooks, roster) {
     Object.assign(e, {
       alive: true, hp: 100, state: 'roam', yaw: p.yaw + Math.PI, target: null, reaction: 0, burst: 0, burstT: 0, pause: 0,
       path: null, pathT: 0, goal: null, last: null, lostT: 0, strafe: 0, strafeT: 0, seeT: Math.random() * 0.15,
-      deadT: 0, flash: 0, hitT: 0, clip: null, vy: 0, stuckT: 0, attacker: null, attackedT: -9, gun, pathGoal: null, animSp: 0, alerted: false, guard: false
+      hitT: 0, vy: 0, stuckT: 0, attacker: null, attackedT: -9, gun, pathGoal: null, alerted: false, guard: false, canSee: false, death: null
     })
-    e.vel.set(0, 0, 0); e.want.set(0, 0, 0)
-    for (const [k, g] of Object.entries(e.guns)) g.obj.visible = k === gun
-    e.mixer.stopAllAction()
-    play(e, 'idle', 0)
-    e.mixer.update(0)                        // поза сразу — дальний часовой может не обновляться
-    e.root.visible = true
-    e.root.position.copy(e.pos)
-    e.root.rotation.set(0, e.yaw, 0)
-    e.root.updateMatrixWorld(true)
-    e.head.copy(e.pos).setY(e.pos.y + 1.6)
+    e.vel.set(0, 0, 0); e.want.set(0, 0, 0); e.move.set(0, 0, 0)
+    placeHead(e)
+    on('spawn', e)
   }
 
   // Желаемая скорость: в сторону (x, z) со скоростью v. Двигает бота не она
@@ -213,25 +128,22 @@ export function makeBots(scene, assets, hooks, roster) {
 
   function shoot(e, t, dist) {
     const gun = BOT_GUNS[e.gun]
-    const from = e.guns[e.gun].muzzle.getWorldPosition(tmp).toArray()
+    const from = local(e, MUZZLE[hands(e)], tmp).toArray()
     const target = [t.pos.x, t.eyeY - 0.2, t.pos.z]
     let chance = gun.acc - dist * (gun.fall ?? 0.012)
     if (t.speed > 4) chance *= 0.6
     if (t.crouch) chance *= 0.8
-    chance = THREE.MathUtils.clamp(chance, 0.06, 0.8)
-    fx.flash(from)
-    const P = hooks.player()
-    sfxEnemyShot(Math.hypot(P.pos.x - e.pos.x, P.pos.y - e.pos.y, P.pos.z - e.pos.z), e.gun)
+    chance = Math.max(0.06, Math.min(0.8, chance))
     if (Math.random() < chance) {
+      const to = [target[0] + (Math.random() - 0.5) * 0.3, target[1] - 0.2, target[2] + (Math.random() - 0.5) * 0.3]
+      on('shot', e, { from, to, unit: t })
       t.hurt(gun.dmg(dist) * (hooks.dmgScale ?? 1), e, false, [target[0] - from[0], 0, target[2] - from[2]])
-      fx.tracer(from, [target[0] + (Math.random() - 0.5) * 0.3, target[1] - 0.2, target[2] + (Math.random() - 0.5) * 0.3])
     } else {
       const miss = [target[0] + (Math.random() - 0.5) * 1.6, target[1] + (Math.random() - 0.3) * 1.2, target[2] + (Math.random() - 0.5) * 1.6]
       const d = miss.map((v, i) => v - from[i]), len = Math.hypot(...d), dir = d.map(v => v / len)
       const hit = world.raycast(from, dir, 80)
-      const end = hit ? from.map((v, i) => v + dir[i] * hit.t) : from.map((v, i) => v + dir[i] * 80)
-      fx.tracer(from, end)
-      if (hit) fx.impact(end, hit.normal, hit.box?.kind)
+      const to = hit ? from.map((v, i) => v + dir[i] * hit.t) : from.map((v, i) => v + dir[i] * 80)
+      on('shot', e, { from, to, wall: hit })
     }
     hooks.heard(e, from)
   }
@@ -247,16 +159,21 @@ export function makeBots(scene, assets, hooks, roster) {
   }
 
   // Идти по пути к цели goal. Путь пересчитывается, когда цель сдвинулась
-  // больше чем на 1.5 м или раз в 2 с; следуем за точкой в LOOK м впереди.
+  // больше чем на 1.5 м или раз в ~2 с; следуем за точкой в LOOK м впереди.
+  // Поиск пути дорогой (на больших картах до 8 мс): за такт — не больше
+  // PATHS поисков на всех, остальные ждут следующего такта. Иначе боты,
+  // появившиеся вместе, искали бы путь в один такт — рывок на сервере.
   function walkTo(e, goal, v, dt) {
     if (!goal) return false
     e.pathT -= dt
     const moved = !e.pathGoal || Math.hypot(goal[0] - e.pathGoal[0], goal[2] - e.pathGoal[2]) > 1.5
-    if (!e.path || e.pathT <= 0 || moved) {
+    if ((!e.path || e.pathT <= 0 || moved) && budget > 0) {
+      budget--
       const from = [e.pos.x, e.pos.y, e.pos.z]
       e.path = smooth(from, nav.path(from, goal) || [])
-      e.pathT = 2; e.pathGoal = goal.slice ? goal.slice() : [goal[0], goal[1], goal[2]]
+      e.pathT = 1.6 + Math.random() * 0.8; e.pathGoal = goal.slice ? goal.slice() : [goal[0], goal[1], goal[2]]
     }
+    if (!e.path) return true                 // путь ещё не искали — постоит такт
     // Точка пройдена — близко или уже позади (по направлению к следующей).
     while (e.path.length) {
       const p = e.path[0], q = e.path[1]
@@ -274,26 +191,6 @@ export function makeBots(scene, assets, hooks, roster) {
     }
     want(e, tx, tz, v)
     return true
-  }
-
-  function animate(e, dt) {
-    // Скорость для анимации — сглаженная: толчки от стен и соседей не дёргают ноги.
-    e.animSp += (Math.hypot(e.move.x, e.move.z) - e.animSp) * Math.min(1, dt * 6)
-    const sp = e.animSp
-    if (e.hitT > 0) { e.hitT -= dt; play(e, 'hit', 0.08); return }
-    if (sp > (e.clip === 'idle' || e.clip === 'aim' || e.clip === 'fire' ? 0.6 : 0.35)) {
-      const fx_ = Math.sin(e.yaw), fz = Math.cos(e.yaw)
-      const fwd = (e.vel.x * fx_ + e.vel.z * fz) / Math.max(sp, 1e-3)
-      const side = (e.vel.x * -fz + e.vel.z * fx_) / Math.max(sp, 1e-3)
-      // Вбок — только в бою (вне боя бот смотрит, куда бежит); с запасом, чтобы не мигало.
-      const strafing = e.clip === 'strafeL' || e.clip === 'strafeR'
-      if (e.state === 'fight' && Math.abs(side) > Math.abs(fwd) * (strafing ? 0.7 : 1.4)) play(e, side > 0 ? 'strafeR' : 'strafeL', 0.25).timeScale = sp / SPEED.strafe
-      else if (sp > (e.clip === 'run' ? 2.2 : 2.8)) play(e, 'run', 0.3).timeScale = THREE.MathUtils.clamp(sp / SPEED.run, 0.7, 1.3)
-      else play(e, 'walk', 0.3).timeScale = (fwd < -0.3 ? -1 : 1) * THREE.MathUtils.clamp(sp / SPEED.walk, 0.6, 1.5)
-      return
-    }
-    if (e.state === 'fight' && e.canSee) play(e, e.burst > 0 && e.reaction <= 0 ? 'fire' : 'aim', 0.15)
-    else play(e, e.state === 'roam' ? 'idle' : 'aim', 0.3)
   }
 
   // Ближайший видимый противник.
@@ -315,24 +212,25 @@ export function makeBots(scene, assets, hooks, roster) {
     }
     return best
   }
+  // Есть ли живой противник ближе 90 м (часовому без тревоги дальше смотреть незачем).
+  function anyFoeNear(e) {
+    for (const u of hooks.units()) if (u.alive && u.team !== e.team && (u.pos.x - e.pos.x) ** 2 + (u.pos.z - e.pos.z) ** 2 < 8100) return true
+    return false
+  }
 
+  const PATHS = 2
+  let budget = PATHS
   function update(dt, t) {
+    budget = PATHS
     for (const e of list) {
-      if (!e.alive) {
-        if (e.root.visible) {
-          e.deadT += dt
-          e.mixer.update(dt)
-          if (e.deadT > 2.5) e.root.position.y = e.pos.y - (e.deadT - 2.5) * 0.4
-          if (e.deadT > 4) e.root.visible = false
-        }
-        continue
-      }
+      if (!e.alive) continue
       // Часовой без тревоги дальше 90 м никого не заметит — не тратим на него кадр
       // (на длинных уровнях кампании врагов много).
-      if (e.guard && !e.alerted && e.state === 'roam') { const p = hooks.player().pos; if ((p.x - e.pos.x) ** 2 + (p.z - e.pos.z) ** 2 > 8100) continue }
+      if (e.guard && !e.alerted && e.state === 'roam' && !anyFoeNear(e)) { e.move.set(0, 0, 0); continue }
       const ox = e.pos.x, oz = e.pos.z
       e.want.set(0, 0, 0)
       e.seeT -= dt
+      if (e.hitT > 0) e.hitT -= dt
       if (e.seeT <= 0) {
         e.seeT = 0.15
         const seen = perceive(e, t)
@@ -401,16 +299,7 @@ export function makeBots(scene, assets, hooks, roster) {
       }
 
       e.move.set((e.pos.x - ox) / dt, 0, (e.pos.z - oz) / dt)
-      animate(e, dt)
-      e.mixer.update(dt)
-      e.flash = Math.max(0, e.flash - dt)
-      for (const m of e.mats) m.color.copy(m.userData.base).multiplyScalar(e.flash > 0 ? 3 : 1)
-      // Модель по высоте догоняет тело плавно — по ступеням без подскоков.
-      e.root.position.set(e.pos.x, e.root.position.y + (e.pos.y - e.root.position.y) * Math.min(1, dt * 14), e.pos.z)
-      if (Math.abs(e.root.position.y - e.pos.y) > 1) e.root.position.y = e.pos.y
-      e.root.rotation.y = e.yaw
-      e.root.updateMatrixWorld(true)
-      e.headBone.getWorldPosition(e.head).lerp(e.topBone.getWorldPosition(tmp2), 0.45)
+      placeHead(e)
     }
   }
 
@@ -419,32 +308,17 @@ export function makeBots(scene, assets, hooks, roster) {
     let best = null
     for (const e of list) {
       if (!e.alive || (team && e.team !== team)) continue
-      const cx = o[0] - e.head.x, cy = o[1] - e.head.y, cz = o[2] - e.head.z
-      const b = cx * d[0] + cy * d[1] + cz * d[2], c = cx * cx + cy * cy + cz * cz - HEAD_R * HEAD_R
-      const disc = b * b - c
-      if (disc >= 0) {
-        const tt = -b - Math.sqrt(disc)
-        if (tt > 0 && tt < maxT && (!best || tt < best.t)) best = { e, t: tt, head: true }
-      }
-      const mx = (e.pos.x + e.head.x) / 2, mz = (e.pos.z + e.head.z) / 2
-      const min = [mx - 0.26, e.pos.y, mz - 0.26], max = [mx + 0.26, e.head.y - HEAD_R, mz + 0.26]
-      let t0 = 0, t1 = maxT, ok = true
-      for (let a = 0; a < 3 && ok; a++) {
-        if (Math.abs(d[a]) < 1e-9) { if (o[a] < min[a] || o[a] > max[a]) ok = false; continue }
-        let ta = (min[a] - o[a]) / d[a], tb = (max[a] - o[a]) / d[a]
-        if (ta > tb) [ta, tb] = [tb, ta]
-        t0 = Math.max(t0, ta); t1 = Math.min(t1, tb)
-        if (t0 > t1) ok = false
-      }
-      if (ok && (!best || t0 < best.t)) best = { e, t: t0, head: false }
+      const r = rayUnit(o, d, maxT, e)
+      if (r && (!best || r.t < best.t)) best = { e, t: r.t, head: r.head }
     }
     return best
   }
 
   function kill(e, attacker, head, dir = [0, 0, 1]) {
-    e.alive = false; e.deadT = 0; e.hp = 0
+    e.alive = false; e.hp = 0
     const fromBehind = dir[0] * Math.sin(e.yaw) + dir[2] * Math.cos(e.yaw) > 0.3
-    play(e, head ? 'deathHead' : fromBehind ? 'deathBack' : 'deathFront', 0.1)
+    e.death = head ? 'deathHead' : fromBehind ? 'deathBack' : 'deathFront'
+    on('die', e)
     hooks.killed(e, attacker, head)
   }
 
@@ -453,7 +327,6 @@ export function makeBots(scene, assets, hooks, roster) {
     if (!e.alive) return false
     if (e.armor > 0) { const absorbed = dmg * 0.4; e.armor = Math.max(0, e.armor - absorbed); dmg -= absorbed }
     e.hp -= dmg
-    e.flash = 0.08
     e.attacker = attacker; e.attackedT = hooks.now(); e.alerted = true
     // Товарищи рядом слышат крик — тревога у них тоже.
     if (attacker) for (const o of list) if (o !== e && o.alive && o.team === e.team && o.pos.distanceTo(e.pos) < 15) o.alerted = true
@@ -461,11 +334,10 @@ export function makeBots(scene, assets, hooks, roster) {
     // Повернуться к стрелку, если не занят боем.
     if (e.state !== 'fight' && attacker) { e.state = 'chase'; e.last = attacker.pos.clone(); e.path = null }
     e.reaction += 0.08
-    if (dmg > 25 || Math.random() < 0.3) {
-      e.hitT = 0.4
-      e.actions.hit.timeScale = 1.6
-      if (e.clip === 'hit') e.actions.hit.reset().play(); else play(e, 'hit', 0.08)
-    }
+    // Сильный удар — бота передёргивает (на это время он не стреляет).
+    const flinch = dmg > 25 || Math.random() < 0.3
+    if (flinch) e.hitT = 0.4
+    on('hurt', e, { flinch })
     return false
   }
 
@@ -478,7 +350,30 @@ export function makeBots(scene, assets, hooks, roster) {
     }
   }
 
-  function dispose() { for (const e of list) { scene.remove(e.root); e.mixer.stopAllAction() } }
+  return { list, update, hit, alert, spawn }
+}
 
-  return { list, update, hit, alert, spawn, dispose }
+// Луч против бойца: голова — шар у e.head, тело — коробка от ног до шеи.
+// { t, head } или null. Подходит для любого бойца с pos и head.
+export function rayUnit(o, d, maxT, e) {
+  let best = null
+  const cx = o[0] - e.head.x, cy = o[1] - e.head.y, cz = o[2] - e.head.z
+  const b = cx * d[0] + cy * d[1] + cz * d[2], c = cx * cx + cy * cy + cz * cz - HEAD_R * HEAD_R
+  const disc = b * b - c
+  if (disc >= 0) {
+    const tt = -b - Math.sqrt(disc)
+    if (tt > 0 && tt < maxT) best = { t: tt, head: true }
+  }
+  const mx = (e.pos.x + e.head.x) / 2, mz = (e.pos.z + e.head.z) / 2
+  const min = [mx - 0.26, e.pos.y, mz - 0.26], max = [mx + 0.26, e.head.y - HEAD_R, mz + 0.26]
+  let t0 = 0, t1 = maxT, ok = true
+  for (let a = 0; a < 3 && ok; a++) {
+    if (Math.abs(d[a]) < 1e-9) { if (o[a] < min[a] || o[a] > max[a]) ok = false; continue }
+    let ta = (min[a] - o[a]) / d[a], tb = (max[a] - o[a]) / d[a]
+    if (ta > tb) [ta, tb] = [tb, ta]
+    t0 = Math.max(t0, ta); t1 = Math.min(t1, tb)
+    if (t0 > t1) ok = false
+  }
+  if (ok && (!best || t0 < best.t)) best = { t: t0, head: false }
+  return best
 }
