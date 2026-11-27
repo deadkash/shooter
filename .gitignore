@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-yandex/
+*.zip
+.DS_Store
+.env*
+# исходники Mixamo и Sketchfab — не распространять, только собранные GLB в public/models
+model/
+.claude/settings.local.json
+public/models/fps_ak.glb

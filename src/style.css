@@ -1,0 +1,11 @@
+:root {
+  --ink: #e8e4da;
+  --dim: rgba(232, 228, 218, 0.55);
+  --accent: #f2b33d;
+  --danger: #e2483b;
+  --panel: rgba(10, 12, 14, 0.55);
+  --font: "Bahnschrift", "DIN Alternate", "DIN Condensed", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body, #app { margin: 0; height: 100%; overflow: hidden; background: #07090b; color: var(--ink); font-family: var(--font); }
+canvas { display: block; }
