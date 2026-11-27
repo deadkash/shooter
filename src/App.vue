@@ -26,13 +26,15 @@ const sizes = [3, 5, 7]
 function play(mapId = pick.value) {
   if (!ready.value) return
   pick.value = mapId
-  try { localStorage.setItem('shooter.menu', JSON.stringify({ map: mapId, size: size.value, mode: 'tdm', level: pickLevel.value })) } catch { /* приватный режим */ }
+  try { localStorage.setItem('shooter.menu', JSON.stringify({ top: 'solo', map: mapId, size: size.value, mode: 'tdm', level: pickLevel.value })) } catch { /* приватный режим */ }
   game.start(mapId, { teamSize: size.value, scoreLimit: size.value * 8 })
   game.lock()
 }
 const resume = () => game?.lock()
 
-// Режим в меню: кампания (уровни-коридоры) или бой с ботами.
+// Меню: одиночная игра (кампания или бой с ботами) или сетевая.
+const top = ref(remembered.top === 'online' ? 'online' : 'solo')
+watch(top, v => { try { localStorage.setItem('shooter.menu', JSON.stringify({ ...JSON.parse(localStorage.getItem('shooter.menu') || '{}'), top: v })) } catch { /* приватный режим */ } })
 const mode = ref(remembered.mode === 'tdm' ? 'tdm' : 'campaign')
 const pickLevel = ref(LEVELS.some(l => l.id === remembered.level) ? remembered.level : LEVELS[0].id)
 // Пройденные уровни и лучшее время: { [id]: секунды }.
@@ -40,7 +42,7 @@ const best = ref((() => { try { return JSON.parse(localStorage.getItem('shooter.
 function playLevel(id = pickLevel.value) {
   if (!ready.value) return
   pickLevel.value = id
-  try { localStorage.setItem('shooter.menu', JSON.stringify({ ...remembered, map: pick.value, size: size.value, mode: 'campaign', level: id })) } catch { /* приватный режим */ }
+  try { localStorage.setItem('shooter.menu', JSON.stringify({ ...remembered, top: 'solo', map: pick.value, size: size.value, mode: 'campaign', level: id })) } catch { /* приватный режим */ }
   game.start(id, { campaign: true })
   game.lock()
 }
@@ -213,6 +215,11 @@ const isOutdoor = m => !!m.env.sky
       <div class="menucard">
         <div class="kicker">концепт</div>
         <h1>Коридор</h1>
+        <div class="tops">
+          <button class="topbtn" :class="{ on: top === 'solo' }" @click="top = 'solo'">Одиночная игра</button>
+          <button class="topbtn" :class="{ on: top === 'online' }" @click="top = 'online'">Сетевая игра</button>
+        </div>
+        <template v-if="top === 'solo'">
         <div class="modes">
           <button class="modebtn" :class="{ on: mode === 'campaign' }" @click="mode = 'campaign'">Кампания</button>
           <button class="modebtn" :class="{ on: mode === 'tdm' }" @click="mode = 'tdm'">Бой с ботами</button>
@@ -250,6 +257,24 @@ const isOutdoor = m => !!m.env.sky
           <button v-if="ready" class="go" @click="play()">Начать</button>
           <div v-else class="loading"><span>загрузка</span><div class="bar"><i :style="{ width: hud.loading * 100 + '%' }" /></div></div>
         </div>
+        </template>
+        </template>
+        <!-- Сетевая игра: матч с людьми, свободные места — боты; карты по кругу. -->
+        <template v-else>
+          <p class="lead online">Командный бой с живыми игроками: синие против красных, свободные места занимают боты. Карты идут по кругу.</p>
+          <div class="maps">
+            <div v-for="(m, i) in MAPS" :key="m.id" class="map static">
+              <span class="num">{{ String(i + 1).padStart(2, '0') }}</span>
+              <span class="mname">{{ m.name }}</span>
+              <span class="tag">{{ isOutdoor(m) ? 'открытая' : 'закрытая' }}</span>
+              <span class="mdesc">{{ m.desc }}</span>
+            </div>
+          </div>
+          <div class="bottom">
+            <label class="bright" @click.stop><span class="lbl">яркость</span><input type="range" min="0.6" max="1.8" step="0.05" :value="hud.brightness" @input="setBrightness"><b>{{ Math.round(hud.brightness * 100) }}%</b></label>
+            <span class="lbl">нет связи с сервером</span>
+            <button class="go" disabled>В бой</button>
+          </div>
         </template>
         <!-- Авторы моделей (CC-BY требует указать). -->
         <div class="credits">
@@ -364,6 +389,12 @@ const isOutdoor = m => !!m.env.sky
 .stats { display: flex; gap: 34px; margin-bottom: 4px; }
 .stats b { display: block; font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
 .modes { display: flex; gap: 8px; margin-top: 14px; }
+.tops { display: flex; gap: 0; margin: 4px 0 14px; border-bottom: 1px solid rgba(255,255,255,0.12); }
+.topbtn { font: inherit; font-size: 18px; letter-spacing: 0.08em; text-transform: uppercase; padding: 10px 22px 12px; background: transparent; color: var(--dim); border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+.topbtn.on { color: var(--text, #fff); border-bottom-color: var(--accent); }
+.map.static { cursor: default; }
+.lead.online { margin: 0 0 12px; }
+.go:disabled { opacity: 0.35; cursor: default; }
 .modebtn { font: inherit; font-size: 14px; letter-spacing: 0.16em; text-transform: uppercase; padding: 10px 18px; background: transparent; color: var(--dim); border: 1px solid rgba(255,255,255,0.15); cursor: pointer; }
 .modebtn.on { color: var(--accent); border-color: var(--accent); }
 .map .tag.done { color: #7fd18b; }
